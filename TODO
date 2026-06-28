@@ -1,0 +1,11 @@
+フロントはJSP
+でバックはJAVAnで書く、
+文字列の蓄積はJSONｌ
+DBはPostgreSQL
+
+デプロイはrender
+
+ラインで認証管理　liff
+決済はpaypay API JAVAを
+
+受信メッセージは貯める

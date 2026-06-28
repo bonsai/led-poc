@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ともちん LED Movie</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#000;display:flex;justify-content:center;align-items:center;min-height:100dvh;overflow:hidden}
+canvas{display:block;width:100%;height:auto;max-width:720px}
+#ui{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);display:flex;gap:12px;z-index:10}
+.btn{background:linear-gradient(180deg,#383838,#1c1c1c);border:none;border-bottom:4px solid #0a0a0a;color:#bbb;padding:10px 20px;border-radius:5px;font:12px monospace;cursor:pointer;box-shadow:0 3px 8px rgba(0,0,0,.5)}
+.btn.g{color:#00ff41;border-bottom-color:#005515}
+#status{position:fixed;top:16px;left:50%;transform:translateX(-50%);color:#00ff41;font:12px monospace;opacity:.7;z-index:10}
+</style>
+</head>
+<body>
+<canvas id="c" width="720" height="1280"></canvas>
+<div id="status">● READY</div>
+<div id="ui">
+  <button class="btn g" id="recordBtn">● REC 10s</button>
+  <button class="btn" id="closeBtn">CLOSE</button>
+</div>
+<script>
+// ── LED rendering (same as the board) ──
+const COLORS_RBW = "rainbow";
+const SPEEDS = [0.25, 0.5, 1, 1.5, 2.5];
+const TICK_HZ = 12.5;
+const MATS = [{ dh: 5 }, { dh: 7 }, { dh: 9 }];
+const GLOW_LBL = ["OFF", "LOW", "MED", "HIGH"];
+const MAT_LBL = ["3×5", "5×7", "5×9"];
+
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+
+const W = 720, H = 1280;
+canvas.width = W; canvas.height = H;
+
+const TEXT = "ともちん";
+const DURATION = 10;
+const FPS = 30;
+const SPEED = 3;
+const SIZE = 3;
+const GLOW = 2;
+const MATRIX = 1;
+const COLOR = "#00ff41";
+
+const nr = MATS[MATRIX].dh * SIZE;
+
+function textToColumns(msg, nr) {
+  if (!msg) return [];
+  const fontSize = Math.round(nr * 0.85);
+  const mc = document.createElement("canvas");
+  const mctx = mc.getContext("2d");
+  mctx.font = `bold ${fontSize}px sans-serif`;
+  const tw = Math.ceil(mctx.measureText(msg).width);
+  if (tw <= 0) return [];
+  const oc = document.createElement("canvas");
+  oc.width = tw; oc.height = nr;
+  const ctx2 = oc.getContext("2d");
+  ctx2.fillStyle = "#000"; ctx2.fillRect(0, 0, tw, nr);
+  ctx2.fillStyle = "#fff";
+  ctx2.font = `bold ${fontSize}px sans-serif`;
+  ctx2.textBaseline = "middle";
+  ctx2.fillText(msg, 0, nr / 2);
+  const img = ctx2.getImageData(0, 0, tw, nr).data;
+  const cols = [];
+  for (let x = 0; x < tw; x++) {
+    const col = [];
+    for (let y = 0; y < nr; y++) col.push(img[(y * tw + x) * 4] > 128);
+    cols.push(col);
+  }
+  return cols;
+}
+
+function layoutFor(nr, W, H) {
+  const PAD = Math.round(Math.min(W, H) * 0.05);
+  const DS = Math.max(4, Math.floor((H - 2 * PAD) / nr));
+  const R = Math.max(2, Math.floor(DS * 0.42));
+  const COLS = Math.max(4, Math.floor((W - 2 * PAD) / DS));
+  const gridH = nr * DS, gridW = COLS * DS;
+  const offX = (W - gridW) / 2 + DS / 2;
+  const offY = (H - gridH) / 2 + DS / 2;
+  return { nr, DS, R, COLS, offX, offY };
+}
+
+function hslHex(h) {
+  h = ((h % 360) + 360) % 360;
+  const sec = Math.floor(h / 60), f = h / 60 - sec, q = 1 - f, tt = f;
+  let r = 0, g = 0, b = 0;
+  switch (sec) {
+    case 0: r = 1; g = tt; break; case 1: r = q; g = 1; break;
+    case 2: g = 1; b = tt; break; case 3: g = q; b = 1; break;
+    case 4: r = tt; b = 1; break; case 5: r = 1; b = q; break;
+  }
+  const hx = n => Math.round(255 * n).toString(16).padStart(2, "0");
+  return "#" + hx(r) + hx(g) + hx(b);
+}
+
+function drawDot(x, y, R, on, color, glow, size) {
+  ctx.beginPath();
+  ctx.arc(x, y, R, 0, Math.PI * 2);
+  if (on) {
+    const blur = [0, 4, 8 + 4 * size, 16 + 8 * size][glow] || 8;
+    if (blur) { ctx.shadowColor = color; ctx.shadowBlur = blur; }
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.beginPath();
+    ctx.arc(x - R * 0.3, y - R * 0.3, R * 0.35, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(255,255,255,.35)";
+    ctx.fill();
+  } else {
+    ctx.fillStyle = "rgba(40,40,40,.85)";
+    ctx.fill();
+  }
+}
+
+const cols = textToColumns(TEXT, nr);
+const L = layoutFor(nr, W, H);
+const pxPerSec = SPEEDS[SPEED - 1] * TICK_HZ;
+const totalCols = cols.length + L.COLS;
+
+let t = 0;
+
+function draw() {
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, W, H);
+  if (cols.length === 0) return;
+  const scrollPos = (t * pxPerSec) % totalCols;
+  const base = Math.floor(scrollPos);
+  for (let ci = 0; ci < L.COLS; ci++) {
+    const idx = base + ci;
+    const x = L.offX + ci * L.DS;
+    const col = idx < cols.length ? cols[idx] : null;
+    for (let ri = 0; ri < L.nr; ri++) {
+      drawDot(x, L.offY + ri * L.DS, L.R, col ? col[ri] : false, COLOR, GLOW, SIZE);
+    }
+  }
+}
+
+// ── Recording ──
+let recording = false, mediaRecorder = null, recChunks = [], recMime = "";
+let startTime = 0;
+const statusEl = document.getElementById("status");
+const recBtn = document.getElementById("recordBtn");
+
+function pickMime() {
+  const types = [
+    "video/mp4;codecs=avc1.42E01E",
+    "video/webm;codecs=vp9",
+    "video/webm;codecs=vp8",
+    "video/webm",
+  ];
+  return types.find(t => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || "";
+}
+
+function downloadBlob(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function startRecording() {
+  recMime = pickMime();
+  const stream = canvas.captureStream(FPS);
+  try {
+    mediaRecorder = recMime
+      ? new MediaRecorder(stream, { mimeType: recMime, videoBitsPerSecond: 8_000_000 })
+      : new MediaRecorder(stream);
+  } catch (err) {
+    statusEl.textContent = "✗ FAILED: " + err.message;
+    return;
+  }
+  recChunks = [];
+  mediaRecorder.ondataavailable = e => { if (e.data && e.data.size) recChunks.push(e.data); };
+  mediaRecorder.onstop = () => {
+    const type = recMime || "video/webm";
+    const ext = type.startsWith("video/mp4") ? "mp4" : "webm";
+    const blob = new Blob(recChunks, { type });
+    downloadBlob(blob, `tomochin-10s.${ext}`);
+    statusEl.textContent = `✓ DONE (${(blob.size / 1e6).toFixed(1)}MB, .${ext})`;
+    recBtn.textContent = "● REC 10s";
+    recBtn.disabled = false;
+  };
+  t = 0; recording = true; startTime = performance.now();
+  recBtn.textContent = "■ STOP";
+  recBtn.disabled = false;
+  mediaRecorder.start();
+  statusEl.textContent = "● RECORDING... 0/10s";
+}
+
+function stopRecording() {
+  if (!recording) return;
+  recording = false;
+  try { if (mediaRecorder && mediaRecorder.state !== "inactive") mediaRecorder.stop(); } catch {}
+}
+
+recBtn.addEventListener("click", () => {
+  if (recording) { stopRecording(); return; }
+  startRecording();
+});
+
+document.getElementById("closeBtn").addEventListener("click", () => window.close());
+
+// ── Main loop ──
+let lastTs = 0;
+
+function frame(ts) {
+  if (recording) {
+    if (!lastTs) lastTs = ts;
+    const dt = (ts - lastTs) / 1000;
+    lastTs = ts;
+    t += dt;
+    const elapsed = (ts - startTime) / 1000;
+    statusEl.textContent = `● RECORDING... ${elapsed.toFixed(1)}/${DURATION}s`;
+    if (elapsed >= DURATION) {
+      stopRecording();
+    }
+  } else {
+    lastTs = 0;
+    // keep scrolling even when not recording
+    t += 1 / 60;
+  }
+  draw();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+statusEl.textContent = `● READY — ${TEXT} · ${DURATION}s`;
+recMime = pickMime();
+</script>
+</body>
+</html>
